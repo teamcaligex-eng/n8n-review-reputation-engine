@@ -1,0 +1,365 @@
+{
+  "id": "n03-review-reputation-engine",
+  "name": "N03 - Review Reputation Engine",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "b1000003-0000-4000-8000-000000000001",
+      "name": "Schedule: Hourly Review Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        0
+      ],
+      "notes": "Runs once an hour. Both review sources are polled in parallel from this trigger."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.GBP_REVIEWS_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "b1000003-0000-4000-8000-000000000003",
+      "name": "Fetch Google Reviews",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -900,
+        -140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_GOOGLE_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "Google Business Profile Auth"
+        }
+      },
+      "notes": "GET the Google Business Profile reviews list. Set GBP_REVIEWS_URL to https://mybusiness.googleapis.com/v4/accounts/<account-id>/locations/<location-id>/reviews and put the OAuth access token in the Header Auth credential."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.TRUSTPILOT_REVIEWS_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "b1000003-0000-4000-8000-000000000004",
+      "name": "Fetch Trustpilot Reviews",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -900,
+        140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_TRUSTPILOT_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "Trustpilot Auth"
+        }
+      },
+      "notes": "GET the Trustpilot business unit reviews. Set TRUSTPILOT_REVIEWS_URL to https://api.trustpilot.com/v1/business-units/<business-unit-id>/reviews?apikey=<key> or keep the key in the credential as the apikey header."
+    },
+    {
+      "parameters": {
+        "jsCode": "const positive = ['great','excellent','love','perfect','amazing','helpful','friendly','fast','recommend','best','good','happy','fantastic','smooth','professional','thanks','thank you','quality','nice'];\nconst negative = ['bad','poor','terrible','awful','worst','late','slow','rude','broken','issue','problem','disappointed','unhelpful','expensive','dirty','never','refund','complaint','missing','wrong','ignored','no one','avoid'];\nconst urgent = ['fraud','scam','lawsuit','sue','legal','sue','police','unsafe','injury','harassment','discriminat','refund','chargeback','breach','hygiene','food poisoning','hospital'];\nconst clean = (v) => String(v ?? '').trim();\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  const isGoogle = Boolean(j.reviews || j.review || j.name);\n  const rows = isGoogle ? (j.reviews || [j.review || j]) : (j.reviews || j.data || []);\n  for (const r of (Array.isArray(rows) ? rows : [rows])) {\n    if (!r) continue;\n    const source = isGoogle ? 'google' : 'trustpilot';\n    const text = clean(r.comment || r.text || r.reviewText || r.title || r.reviewTitle || (r.reviewer && r.reviewer.displayName) || '');\n    if (!text) continue;\n    const ratingRaw = r.starRating ?? r.rating ?? r.score ?? r.stars ?? null;\n    const rating = Number(ratingRaw) || (source === 'trustpilot' && r.trustScore ? Math.round(Number(r.trustScore)) : 0);\n    const lower = text.toLowerCase();\n    const posHits = positive.filter(w => lower.includes(w)).length;\n    const negHits = negative.filter(w => lower.includes(w)).length;\n    const urgentHit = urgent.some(w => lower.includes(w));\n    const keywordScore = posHits - negHits;\n    const ratingScore = rating > 0 ? (rating - 3) : 0;\n    const score = Number((keywordScore + ratingScore).toFixed(2));\n    const label = urgentHit ? 'urgent' : (score <= -1 ? 'negative' : (score >= 1 ? 'positive' : 'neutral'));\n    const branch = (label === 'negative' || label === 'urgent') ? 'escalate' : 'respond';\n    out.push({ json: {\n      source,\n      review_id: clean(r.reviewId || r.id || r.review_id || r.referenceId),\n      review_name: clean(r.name),\n      author: clean((r.reviewer && (r.reviewer.displayName || r.reviewer.name)) || r.authorName || r.userName || r.displayName || 'Anonymous'),\n      rating,\n      text,\n      title: clean(r.title || r.reviewTitle),\n      created_at: clean(r.createTime || r.reviewDate || r.datePublished || r.publishedDate || r.creationDate),\n      sentiment_label: label,\n      sentiment_score: score,\n      keyword_hits_positive: posHits,\n      keyword_hits_negative: negHits,\n      urgent_signal: urgentHit,\n      branch,\n    } });\n  }\n}\nreturn out;"
+      },
+      "id": "b1000003-0000-4000-8000-000000000005",
+      "name": "Score Sentiment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Normalises Google and Trustpilot response shapes into one record, scores sentiment from keywords and star rating, and labels each review respond or escalate. Extend the keyword lists to match your language."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-escalate",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "escalate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "escalate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-respond",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "respond",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "respond"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none",
+          "renameFallbackOutput": "ignore"
+        }
+      },
+      "id": "b1000003-0000-4000-8000-000000000006",
+      "name": "Route by Sentiment",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -460,
+        0
+      ],
+      "notes": "Two branches: negative or urgent reviews escalate to the owner, everything else gets a public reply."
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst first = r.author && r.author !== 'Anonymous' ? r.author : 'there';\nconst lead = r.label === 'positive' ? 'Thank you' : 'Hello';\nconst body = r.label === 'positive'\n  ? `${lead} ${first}. Thanks for the ${r.rating ? r.rating + '-star ' : ''}review. We are glad the service worked for you, and we have passed your comments to the team.`\n  : `${lead} ${first}. Thanks for the ${r.rating ? r.rating + '-star ' : ''}review. We are sorry this did not meet your expectations. We have sent your feedback to our team and will come back to you within one business day.`;\nreturn [{ json: {\n  ...r,\n  reply_text: body,\n  reply_tone: r.label === 'positive' ? 'thank' : 'acknowledge',\n  reply_prepared_at: new Date().toISOString(),\n} }];"
+      },
+      "id": "b1000003-0000-4000-8000-000000000007",
+      "name": "Build Public Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        -140
+      ],
+      "notes": "Writes the public reply for a positive or neutral review. Edit the copy here before posting."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.source === 'trustpilot' ? $env.TRUSTPILOT_REPLY_URL : $env.GBP_REPLY_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reply: $json.reply_text }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b1000003-0000-4000-8000-000000000008",
+      "name": "Post Reply to Review Source",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -20,
+        -140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_REVIEW_PLATFORM_AUTH_CREDENTIAL_ID",
+          "name": "Review Platform Auth"
+        }
+      },
+      "notes": "Posts the reply back to the platform that produced the review. Set GBP_REPLY_URL and TRUSTPILOT_REPLY_URL to the reply endpoints for your accounts, including the review id in the URL."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ESCALATION_WEBHOOK_URL }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ source: $json.source, review_id: $json.review_id, author: $json.author, rating: $json.rating, text: $json.text, label: $json.sentiment_label, score: $json.sentiment_score }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b1000003-0000-4000-8000-000000000009",
+      "name": "Escalate to Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -20,
+        140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ESCALATION_AUTH_CREDENTIAL_ID",
+          "name": "Escalation Channel Auth"
+        }
+      },
+      "notes": "Sends the negative or urgent review to your owner. Point ESCALATION_WEBHOOK_URL at a Slack, Teams, Discord or Zapier webhook, or at your own mail-sending endpoint."
+    }
+  ],
+  "connections": {
+    "Schedule: Hourly Review Check": {
+      "main": [
+        [
+          {
+            "node": "Fetch Google Reviews",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Trustpilot Reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Google Reviews": {
+      "main": [
+        [
+          {
+            "node": "Score Sentiment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Trustpilot Reviews": {
+      "main": [
+        [
+          {
+            "node": "Score Sentiment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Sentiment": {
+      "main": [
+        [
+          {
+            "node": "Route by Sentiment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Sentiment": {
+      "main": [
+        [
+          {
+            "node": "Escalate to Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Public Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Public Reply": {
+      "main": [
+        [
+          {
+            "node": "Post Reply to Review Source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

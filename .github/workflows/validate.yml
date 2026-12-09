@@ -1,0 +1,24 @@
+name: Validate n8n package
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Parse workflow JSON
+        run: |
+          python3 -c "
+          import json
+          d = json.load(open('n8n-workflow.json', encoding='utf-8'))
+          assert d.get('name'), 'missing workflow name'
+          assert isinstance(d.get('nodes'), list) and d['nodes'], 'missing or empty nodes'
+          assert 'connections' in d, 'missing connections'
+          print('OK:', d['name'], '-', len(d['nodes']), 'nodes')
+          "
